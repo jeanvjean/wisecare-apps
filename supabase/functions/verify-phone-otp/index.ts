@@ -118,6 +118,18 @@ Deno.serve(async (req) => {
       })
 
       if (updateError) throw updateError
+
+      // Mirror phone verification to public.profiles (session-based)
+      const { error: profileErr } = await admin
+        .from('profiles')
+        .update({ is_phone_number_verified: true })
+        .eq('id', user.id)
+        .single()
+
+      if (profileErr) {
+        console.error('Failed to mirror phone verification to profiles (session):', profileErr)
+        // Continue without throwing to match existing behavior
+      }
     } else {
       // Session-less verification: require email, validate OTP from user_metadata, verify phone, and return a recovery email OTP
       const email = (body.email || '').trim()
@@ -173,6 +185,18 @@ Deno.serve(async (req) => {
         }
       })
       if (updateError) throw updateError
+
+      // Mirror phone verification to public.profiles (session-less)
+      const { error: profileErr2 } = await admin
+        .from('profiles')
+        .update({ is_phone_number_verified: true })
+        .eq('id', foundUser.id)
+        .single()
+
+      if (profileErr2) {
+        console.error('Failed to mirror phone verification to profiles (session-less):', profileErr2)
+        // Continue without throwing to match existing behavior
+      }
 
       // Generate a recovery OTP so the frontend can establish a real session via supabase.auth.verifyOtp
       const { data: linkData, error: linkError } = await admin.auth.admin.generateLink({
