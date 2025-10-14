@@ -1,0 +1,219 @@
+// @ts-nocheck
+// Send OTP for phone verification
+// POST /functions/v1/send-phone-otp
+// Body: { "phoneNumber": "+1234567890" }
+// Response: { "message": "OTP sent", "otp_id": "..." }
+
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+
+const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!
+const SERVICE_ROLE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!
+
+// SMS configuration - using SendChamp SMS service
+const SENDCHAMP_PUBLIC_KEY = Deno.env.get('SENDCHAMP_PUBLIC_KEY')
+const SENDCHAMP_MODE = Deno.env.get('SENDCHAMP_MODE') || 'live'
+
+async function sendSMS({ to, message }) {
+  if (!SENDCHAMP_PUBLIC_KEY) {
+    console.log('SMS not sent; logging to console instead (SENDCHAMP_PUBLIC_KEY not set)')
+    console.log(`SMS (console) -> To: ${to} | Message: ${message}`)
+    return { success: true }
+  }
+
+  try {
+    const response = await fetch('https://api.sendchamp.com/v1/sms/send', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${SENDCHAMP_PUBLIC_KEY}`
+      },
+      body: JSON.stringify({
+        to: to,
+        message: message,
+        sender_name: 'Sendchamp',
+        route: 'dnd'
+      })
+    })
+
+    const result = await response.json()
+
+    if (response.ok && result.status === 'success') {
+      console.log('SMS sent via SendChamp to:', to)
+      return { success: true, message_id: result.data.uid }
+    } else {
+      console.error('SendChamp SMS failed:', result)
+      throw new Error(result.message || 'SMS sending failed')
+    }
+  } catch (error) {
+    console.error('SendChamp SMS error:', error)
+    // Fallback to console logging
+    console.log('SMS not sent; logging to console instead')
+    console.log(`SMS (console) -> To: ${to} | Message: ${message}`)
+    return { success: true }
+  }
+}
+
+function corsHeaders(req: Request) {
+  const origin = req.headers.get('origin') || '*'
+  const requestedHeaders = req.headers.get('access-control-request-headers') || 'authorization, x-client-info, apikey, content-type, x-requested-with'
+  const requestedMethod = req.headers.get('access-control-request-method') || 'POST, OPTIONS'
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': requestedMethod,
+    'Access-Control-Allow-Headers': requestedHeaders,
+    'Access-Control-Max-Age': '86400',
+    'Vary': 'Origin, Access-Control-Request-Headers, Access-Control-Request-Method'
+  }
+}
+
+function generateOTP(): string {
+  return Math.floor(100000 + Math.random() * 900000).toString()
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') {
+    return new Response('ok', { headers: corsHeaders(req) })
+  }
+
+  if (req.method !== 'POST') {
+    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+      status: 405,
+      headers: { 'Content-Type': 'application/json', ...corsHeaders(req) }
+    })
+  }
+
+  try {
+    const admin = createClient(SUPABASE_URL, SERVICE_ROLE)
+    const body = await req.json()
+    const phoneNumber = body?.phoneNumber?.trim()
+
+    if (!phoneNumber) {
+      return new Response(JSON.stringify({ error: 'Phone number is required' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json', ...corsHeaders(req) }
+      })
+    }
+
+    // Get current user from session (optional - can work without session)
+    let user = null
+    const authHeader = req.headers.get('authorization')
+    if (authHeader) {
+      const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+      const { data: { user: sessionUser }, error: authError } = await supabase.auth.getUser(authHeader.replace('Bearer ', ''))
+      if (!authError && sessionUser) {
+        user = sessionUser
+      }
+    }
+
+    // If we have a user session, store/update phone number in user metadata
+    if (user) {
+      const { error: phoneUpdateError } = await admin.auth.admin.updateUserById(user.id, {
+        user_metadata: {
+          ...user.user_metadata,
+          phone_number: phoneNumber
+        }
+      })
+
+      if (phoneUpdateError) throw phoneUpdateError
+
+      // Check if phone is already verified
+      if (user.user_metadata?.is_phone_number_verified) {
+        return new Response(JSON.stringify({ error: 'Phone number already verified' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders(req) }
+        })
+      }
+    }
+
+    // Generate OTP and store it temporarily
+    const otp = generateOTP()
+    const otpId = crypto.randomUUID()
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000) // 10 minutes
+
+    // Store OTP in user metadata if we have a user, otherwise we'll need to handle this differently
+    if (user) {
+      const { error: updateError } = await admin.auth.admin.updateUserById(user.id, {
+        user_metadata: {
+          ...user.user_metadata,
+          phone_otp: otp,
+          phone_otp_expires: expiresAt.toISOString(),
+          phone_otp_id: otpId
+        }
+      })
+
+      if (updateError) throw updateError
+    } else {
+      // Session-less flow: require email to identify the user and store OTP in user metadata
+      const email = body?.email?.trim()
+      if (!email) {
+        return new Response(JSON.stringify({ error: 'Email is required when not authenticated' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders(req) }
+        })
+      }
+
+      // Find user by email via admin
+      const { data: list, error: listError } = await admin.auth.admin.listUsers()
+      if (listError) {
+        throw listError
+      }
+      const foundUser = list.users.find((u: any) => (u.email || '').toLowerCase() === email.toLowerCase())
+      if (!foundUser) {
+        return new Response(JSON.stringify({ error: 'User not found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders(req) }
+        })
+      }
+
+      // Reject if already verified
+      if (foundUser.user_metadata?.is_phone_number_verified) {
+        return new Response(JSON.stringify({ error: 'Phone number already verified' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders(req) }
+        })
+      }
+
+      // Store phone number and OTP on the user
+      const { error: updateAnonError } = await admin.auth.admin.updateUserById(foundUser.id, {
+        user_metadata: {
+          ...foundUser.user_metadata,
+          phone_number: phoneNumber,
+          phone_otp: otp,
+          phone_otp_expires: expiresAt.toISOString(),
+          phone_otp_id: otpId
+        }
+      })
+      if (updateAnonError) throw updateAnonError
+    }
+
+    // Send SMS with OTP (currently logs to console)
+    const message = `Your WiseCare verification code is: ${otp}. This code will expire in 10 minutes.`
+
+    try {
+      await sendSMS({
+        to: phoneNumber,
+        message: message
+      })
+      console.log('Phone OTP SMS logged to console for:', phoneNumber)
+    } catch (smsError) {
+      console.error('Failed to send phone OTP SMS:', smsError)
+      // Continue execution - we'll still return success to the client
+    }
+
+    return new Response(JSON.stringify({
+      message: 'OTP sent to phone number',
+      otp_id: otpId
+    }), {
+      headers: { 'Content-Type': 'application/json', ...corsHeaders(req) }
+    })
+
+  } catch (e) {
+    console.error('send-phone-otp error:', e)
+    const message = e instanceof Error ? e.message : 'Unknown error'
+    return new Response(JSON.stringify({ error: 'Internal error', details: message }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json', ...corsHeaders(req) }
+    })
+  }
+})
