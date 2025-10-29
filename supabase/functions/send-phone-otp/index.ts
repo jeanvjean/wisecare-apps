@@ -15,6 +15,8 @@ const SENDCHAMP_PUBLIC_KEY = Deno.env.get('SENDCHAMP_PUBLIC_KEY')
 const SENDCHAMP_MODE = Deno.env.get('SENDCHAMP_MODE') || 'live'
 
 async function sendSMS({ to, message }) {
+  console.log('sendSMS called with:', { to, SENDCHAMP_PUBLIC_KEY: SENDCHAMP_PUBLIC_KEY ? 'set' : 'not set', SENDCHAMP_MODE })
+
   if (!SENDCHAMP_PUBLIC_KEY) {
     console.log('SMS not sent; logging to console instead (SENDCHAMP_PUBLIC_KEY not set)')
     console.log(`SMS (console) -> To: ${to} | Message: ${message}`)
@@ -22,6 +24,7 @@ async function sendSMS({ to, message }) {
   }
 
   try {
+    console.log('Attempting to send SMS via SendChamp...')
     const response = await fetch('https://api.sendchamp.com/v1/sms/send', {
       method: 'POST',
       headers: {
@@ -36,7 +39,9 @@ async function sendSMS({ to, message }) {
       })
     })
 
+    console.log('SendChamp API response status:', response.status)
     const result = await response.json()
+    console.log('SendChamp API response:', result)
 
     if (response.ok && result.status === 'success') {
       console.log('SMS sent via SendChamp to:', to)

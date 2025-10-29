@@ -5,33 +5,54 @@
 // Response: { "message": "OTP sent", "otp_id": "..." }
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
- // using EmailJS REST API; no SMTP client import
+import { createTransport } from 'npm:nodemailer@6.9.8'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!
 const SERVICE_ROLE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
 const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!
 
-// Email configuration for Supabase Resend (Postmark SMTP)
+// Email configuration for Postmark SMTP
 const EMAIL_FROM = (Deno.env.get('EMAIL_FROM') || 'no-reply@wisecare.co').trim()
 const EMAIL_FROM_NAME = (Deno.env.get('EMAIL_FROM_NAME') || 'WiseCare').trim()
-
+const SMTP_HOST = Deno.env.get('SMTP_HOST') || 'smtp.postmarkapp.com'
+const SMTP_PORT = parseInt(Deno.env.get('SMTP_PORT') || '587')
+const SMTP_USER = Deno.env.get('SMTP_USER')!
+const SMTP_PASS = Deno.env.get('SMTP_PASS')!
 
 async function sendMail({ to, subject, text, html }) {
-  // Create Supabase client with anon key for resend access
-  const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+  console.log('sendMail called with:', { to, subject, EMAIL_FROM, EMAIL_FROM_NAME, SMTP_HOST, SMTP_PORT, SMTP_USER: SMTP_USER ? 'set' : 'not set' })
 
   try {
-    await supabase.resend.sendEmail({
-      to: [to],
-      subject: subject,
-      html: html,
-      text: text,
-      from: `${EMAIL_FROM_NAME} <${EMAIL_FROM}>`
+    console.log('Attempting to send email via Postmark SMTP using nodemailer...')
+
+    // Create transporter
+    const transporter = createTransport({
+      host: SMTP_HOST,
+      port: SMTP_PORT,
+      secure: false, // true for 465, false for other ports
+      auth: {
+        user: SMTP_USER,
+        pass: SMTP_PASS,
+      },
+      tls: {
+        ciphers: 'SSLv3',
+      },
     })
-    console.log('Mail sent via Supabase Resend (Postmark)', { to })
+
+    // Send mail
+    const info = await transporter.sendMail({
+      from: `${EMAIL_FROM_NAME} <${EMAIL_FROM}>`,
+      to: to,
+      subject: subject,
+      text: text,
+      html: html,
+    })
+
+    console.log('Mail sent successfully via Postmark SMTP:', info.messageId)
     return { accepted: [to], rejected: [] }
   } catch (err) {
-    console.error('Supabase Resend failed:', err)
+    console.error('Postmark SMTP failed with error:', err)
+    console.error('Error details:', JSON.stringify(err, null, 2))
     // Fallback to console logging for development
     console.log('Email not sent; logging to console instead')
     console.log(`EMAIL (console) -> To: ${to} | Subject: ${subject}\n${text || html || ''}`)
@@ -182,10 +203,10 @@ Deno.serve(async (req) => {
         text: emailText,
         html: emailHtml
       })
-      console.log('Reset OTP email sent via Supabase Resend to:', email)
+      console.log('Reset OTP email sent via Postmark SMTP to:', email)
     } catch (emailError) {
       // Log the error but don't fail the request to avoid email enumeration
-      console.error('Failed to send reset OTP email via Supabase Resend:', emailError)
+      console.error('Failed to send reset OTP email via Postmark SMTP:', emailError)
       // Continue execution - we'll still return success to the client
     }
 

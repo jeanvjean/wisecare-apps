@@ -8,6 +8,6 @@ export default defineConfig({
     port: 3000,
     // Allow accessing the dev server via this ngrok host
     // Note: restart the dev server after changing this
-    allowedHosts: ['applicable-sie-screenshot-received.trycloudflare.com'],
+    allowedHosts: ['suggestions-longest-joining-albums.trycloudflare.com'],
   },
 })

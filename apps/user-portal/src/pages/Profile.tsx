@@ -77,20 +77,15 @@ function Profile() {
           throw error
         }
       }
+      // If profile doesn't exist, it means it wasn't created during signup.
+      // This should ideally not happen if signup flow is followed correctly.
+      // We will not create it here to ensure signup edge function is the single source of truth.
+      // If a profile is truly missing, it indicates an issue in the signup process.
       if (!data && user) {
-        // Profile doesn't exist, create it from user metadata
-        const { data: newProfile, error: insertError } = await supabase
-          .from('profiles')
-          .insert({
-            id: user.id,
-            first_name: user.user_metadata?.first_name || '',
-            last_name: user.user_metadata?.last_name || '',
-            country: user.user_metadata?.country || ''
-          })
-          .select()
-          .single()
-        if (insertError) throw insertError
-        return newProfile
+        console.warn(`Profile missing for user ${user.id}. This should have been created during signup.`)
+        // Optionally, you could throw an error or redirect to an onboarding flow
+        // For now, we'll return null and let the UI handle the missing profile gracefully.
+        return null
       }
       return data
     },
@@ -116,12 +111,9 @@ function Profile() {
     mutationFn: async (data: ProfileForm) => {
       if (!user) throw new Error('Not authenticated')
 
-      // Phone number updates are handled separately through verification
-      const { phone_number, ...profileData } = data
-
       const { error } = await supabase
         .from('profiles')
-        .update(profileData)
+        .update(data)
         .eq('id', user.id)
       if (error) throw error
     },
@@ -357,7 +349,7 @@ function Profile() {
               <div>
                 <label htmlFor="phone_number" className="block text-sm font-medium text-gray-700">
                   Phone Number
-                  {user?.user_metadata?.is_phone_number_verified && (
+                  {profile?.phone_number_verified && (
                     <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">
                       Verified
                     </span>
@@ -369,7 +361,7 @@ function Profile() {
                     type="tel"
                     className="flex-1 px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
                     placeholder="+1234567890"
-                    defaultValue={user?.user_metadata?.phone_number || ''}
+                    defaultValue={profile?.phone_number || ''}
                   />
                   <button
                     type="button"
@@ -379,7 +371,7 @@ function Profile() {
                         setMessage('Please enter a phone number first')
                         return
                       }
-                      if (phoneValue === user?.user_metadata?.phone_number && user?.user_metadata?.is_phone_number_verified) {
+                      if (phoneValue === profile?.phone_number && profile?.phone_number_verified) {
                         setMessage('Phone number is already verified')
                         return
                       }
@@ -398,7 +390,7 @@ function Profile() {
                           setVerifyingPhone(false)
                         })
                     }}
-                    disabled={verifyingPhone || (watch('phone_number')?.trim() === user?.user_metadata?.phone_number && user?.user_metadata?.is_phone_number_verified)}
+                    disabled={verifyingPhone || (watch('phone_number')?.trim() === profile?.phone_number && profile?.phone_number_verified)}
                     className="px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 disabled:opacity-50 disabled:bg-gray-400"
                   >
                     {verifyingPhone ? 'Sending...' : 'Verify Phone'}
@@ -434,13 +426,27 @@ function Profile() {
                           return
                         }
                         useAuthStore.getState().verifyPhoneOTP(phoneNumber, phoneOTP)
-                          .then(() => {
-                            setMessage('Phone number verified and updated successfully!')
+                          .then(async () => {
+                            // Update phone number and verification status in profiles table
+                            const { error } = await supabase
+                              .from('profiles')
+                              .update({
+                                phone_number: phoneNumber,
+                                phone_number_verified: true
+                              })
+                              .eq('id', user!.id)
+
+                            if (error) {
+                              console.error('Error updating phone number in profiles:', error)
+                              setMessage('Phone verification successful but failed to save to profile')
+                            } else {
+                              setMessage('Phone number verified and updated successfully!')
+                              queryClient.invalidateQueries({ queryKey: ['profile'] })
+                            }
+
                             setVerifyingPhone(false)
                             setPhoneOTP('')
                             setPhoneStep('enter')
-                            // Refresh user data
-                            window.location.reload()
                             setTimeout(() => setMessage(null), 3000)
                           })
                           .catch((error) => {
@@ -490,8 +496,8 @@ function Profile() {
               <div>
                 <dt className="text-sm font-medium text-gray-500">Phone Number</dt>
                 <dd className="text-sm text-gray-900 flex items-center gap-2">
-                  {user?.user_metadata?.phone_number || 'Not set'}
-                  {user?.user_metadata?.is_phone_number_verified && (
+                  {profile?.phone_number || 'Not set'}
+                  {profile?.phone_number_verified && (
                     <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">
                       Verified
                     </span>
@@ -502,6 +508,12 @@ function Profile() {
                 <dt className="text-sm font-medium text-gray-500">Account Created</dt>
                 <dd className="text-sm text-gray-900">
                   {user?.created_at ? new Date(user.created_at).toLocaleDateString() : 'N/A'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-sm font-medium text-gray-500">Unique User ID</dt>
+                <dd className="text-sm text-gray-900">
+                  {profile?.unique_id || 'N/A'}
                 </dd>
               </div>
               <div>
