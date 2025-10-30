@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -34,6 +35,9 @@ function Onboarding() {
   const [searchCity, setSearchCity] = useState('')
   const { user, signOut } = useAuthStore()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const [submitting, setSubmitting] = useState(false)
+  const [apiResponse, setApiResponse] = useState<any>(null)
 
   const { register, handleSubmit, watch, setValue, formState: { errors } } = useForm<OnboardingForm>({
     resolver: zodResolver(onboardingSchema),
@@ -99,65 +103,61 @@ function Onboarding() {
   const onSubmit = async (data: OnboardingForm) => {
     if (!user) return
 
+    setSubmitting(true)
+    setApiResponse(null)
+
     try {
-      // Ensure profile exists
-      const { data: existingProfile } = await supabase
-        .from('profiles')
-        .select('id')
-        .eq('id', user.id)
-        .single()
-
-      if (!existingProfile) {
-        await supabase.from('profiles').insert({
-          id: user.id,
-          first_name: user.user_metadata?.first_name || '',
-          last_name: user.user_metadata?.last_name || '',
-          country: user.user_metadata?.country || ''
-        })
+      // Prepare data for the Edge Function
+      const onboardingData = {
+        userId: user.id,
+        carePreference: data.carePreference,
+        fundingFrequency: data.fundingFrequency,
+        paymentFrequency: data.paymentFrequency,
+        numberOfLovedOnes: data.numberOfLovedOnes,
+        mattersMost: data.mattersMost,
+        lovedOnesCountries: data.lovedOnesCountries,
+        lovedOnesCities: data.lovedOnesCities,
       }
 
-      await supabase.from('user_onboarding').upsert({
-        user_id: user.id,
-        care_preference: data.carePreference,
-        funding_frequency: data.fundingFrequency,
-        payment_frequency: data.paymentFrequency,
-        number_of_loved_ones: data.numberOfLovedOnes,
-        matters_most: data.mattersMost
+      const fnUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/complete-onboarding`
+      const { data: sessionData, error: sessErr } = await supabase.auth.getSession()
+      if (sessErr) throw sessErr
+      const accessToken = sessionData?.session?.access_token
+      if (!accessToken) throw new Error('Missing access token')
+
+      const res = await fetch(fnUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: import.meta.env.VITE_SUPABASE_ANON_KEY as string,
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify(onboardingData),
       })
 
-      // Save countries and cities
-      await supabase.from('user_loved_ones_countries').delete().eq('user_id', user.id)
-      for (const country of data.lovedOnesCountries) {
-        await supabase.from('user_loved_ones_countries').insert({
-          user_id: user.id,
-          country_code: country
-        })
+      const result = await res.json()
+
+      if (!res.ok) {
+        throw new Error(result?.error || `Onboarding completion failed`)
       }
 
-      await supabase.from('user_loved_ones_cities').delete().eq('user_id', user.id)
-      for (const city of data.lovedOnesCities) {
-        await supabase.from('user_loved_ones_cities').insert({
-          user_id: user.id,
-          city_id: city
-        })
-      }
+      // Show API response in UI without page refresh
+      setApiResponse(result)
 
-      // Mark onboarding completed
-      await supabase.from('profiles').update({ onboarding_completed: true }).eq('id', user.id)
+      // Make sure local session metadata reflects onboarding completion to prevent redirects back here
+      // Even though the edge function updates auth.users, refreshing local session avoids stale metadata
+      await supabase.auth.updateUser({ data: { onboarding_completed: true } }).catch(() => {})
 
-      // Also update user metadata for quick access
-      await supabase.auth.updateUser({
-        data: { onboarding_completed: true }
-      })
-
-      // Invalidate queries
-      queryClient.invalidateQueries({ queryKey: ['onboarding-status', user.id] })
-      queryClient.invalidateQueries({ queryKey: ['profile', user.id] })
-
-      // Redirect to plan selection page
-      window.location.href = '/plans'
-    } catch (error) {
-      console.error('Error saving onboarding:', error)
+      // Invalidate queries and wait for them to settle
+      await Promise.allSettled([
+        queryClient.invalidateQueries({ queryKey: ['onboarding-status', user.id] }),
+        queryClient.invalidateQueries({ queryKey: ['profile', user.id] }),
+      ])
+    } catch (error: any) {
+      console.error('Error completing onboarding:', error)
+      setApiResponse({ error: error.message || 'Failed to complete onboarding. Please try again.' })
+    } finally {
+      setSubmitting(false)
     }
   }
 
@@ -448,13 +448,28 @@ function Onboarding() {
               ) : (
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-green-600 text-white rounded"
+                  disabled={submitting}
+                  className="px-4 py-2 bg-green-600 text-white rounded disabled:opacity-50"
                 >
-                  Complete Onboarding
+                  {submitting ? 'Completing...' : 'Complete Onboarding'}
                 </button>
               )}
             </div>
           </form>
+          {apiResponse && (
+            <div className="mt-6 p-4 border rounded bg-green-50">
+              <h4 className="font-semibold text-green-700 mb-2">Onboarding Response</h4>
+              <pre className="text-xs overflow-x-auto whitespace-pre-wrap">{JSON.stringify(apiResponse, null, 2)}</pre>
+              <div className="mt-4">
+                <button
+                  onClick={() => navigate(`/plans?quantity=${watchedValues.numberOfLovedOnes || 1}`)}
+                  className="px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700"
+                >
+                  Continue to Plans
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

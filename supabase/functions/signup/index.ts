@@ -5,31 +5,54 @@
 // Response: { "message": "User created, OTP sent", "otp_id": "..." }
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { createTransport } from 'npm:nodemailer@6.9.8'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!
 const SERVICE_ROLE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
 const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!
 
-// Email configuration for Supabase Resend (Postmark SMTP)
+// Email configuration for Postmark SMTP
 const EMAIL_FROM = (Deno.env.get('EMAIL_FROM') || 'no-reply@wisecare.co').trim()
 const EMAIL_FROM_NAME = (Deno.env.get('EMAIL_FROM_NAME') || 'WiseCare').trim()
+const SMTP_HOST = Deno.env.get('SMTP_HOST') || 'smtp.postmarkapp.com'
+const SMTP_PORT = parseInt(Deno.env.get('SMTP_PORT') || '587')
+const SMTP_USER = Deno.env.get('SMTP_USER')!
+const SMTP_PASS = Deno.env.get('SMTP_PASS')!
 
 async function sendMail({ to, subject, text, html }) {
-  // Create Supabase client with anon key for resend access
-  const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+  console.log('sendMail called with:', { to, subject, EMAIL_FROM, EMAIL_FROM_NAME, SMTP_HOST, SMTP_PORT, SMTP_USER: SMTP_USER ? 'set' : 'not set' })
 
   try {
-    await supabase.resend.sendEmail({
-      to: [to],
-      subject: subject,
-      html: html,
-      text: text,
-      from: `${EMAIL_FROM_NAME} <${EMAIL_FROM}>`
+    console.log('Attempting to send email via Postmark SMTP using nodemailer...')
+
+    // Create transporter
+    const transporter = createTransport({
+      host: SMTP_HOST,
+      port: SMTP_PORT,
+      secure: false, // true for 465, false for other ports
+      auth: {
+        user: SMTP_USER,
+        pass: SMTP_PASS,
+      },
+      tls: {
+        ciphers: 'SSLv3',
+      },
     })
-    console.log('Mail sent via Supabase Resend (Postmark)', { to })
+
+    // Send mail
+    const info = await transporter.sendMail({
+      from: `${EMAIL_FROM_NAME} <${EMAIL_FROM}>`,
+      to: to,
+      subject: subject,
+      text: text,
+      html: html,
+    })
+
+    console.log('Mail sent successfully via Postmark SMTP:', info.messageId)
     return { accepted: [to], rejected: [] }
   } catch (err) {
-    console.error('Supabase Resend failed:', err)
+    console.error('Postmark SMTP failed with error:', err)
+    console.error('Error details:', JSON.stringify(err, null, 2))
     // Fallback to console logging for development
     console.log('Email not sent; logging to console instead')
     console.log(`EMAIL (console) -> To: ${to} | Subject: ${subject}\n${text || html || ''}`)
@@ -117,6 +140,30 @@ Deno.serve(async (req) => {
 
       if (createError) throw createError
       user = newUser
+
+      // Insert into profiles table to generate unique_id
+      const { data: profileData, error: profileError } = await admin
+        .from('profiles')
+        .insert({
+          id: user.user.id,
+          first_name: firstName,
+          last_name: lastName,
+          country: country,
+        })
+        .select('unique_id')
+        .single();
+
+      if (profileError) throw profileError;
+
+      // Update auth.users metadata with the generated unique_id
+      const { error: updateAuthError } = await admin.auth.admin.updateUserById(user.user.id, {
+        user_metadata: {
+          ...user.user.user_metadata,
+          unique_id: profileData.unique_id,
+        },
+      });
+
+      if (updateAuthError) throw updateAuthError;
     }
 
     // Generate OTP and store it temporarily
@@ -143,70 +190,77 @@ Deno.serve(async (req) => {
 
     const emailSubject = 'Verify Your Email - WiseCare'
     const emailText = `Your verification code is: ${otp}\n\nThis code will expire in 10 minutes.\n\nVerify your email here: ${verifyUrl}\n\nWelcome to WiseCare!`
-    const emailHtml = `<!DOCTYPE html>
-                            <html lang="en">
-                              <head>
-                                <meta charset="UTF-8" />
-                                <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-                                <link
-                                  href="https://fonts.googleapis.com/css2?family=Work+Sans:wght@100;200;300;400;500;600;700;800;900&display=swap"
-                                  rel="stylesheet"
-                                />
+    const emailHtml = ` <!DOCTYPE html>
+              <html lang="en">
+              <head>
+                  <meta charset="UTF-8" />
+                  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+                  <link
+                  href="https://fonts.googleapis.com/css2?family=Work+Sans:wght@100;200;300;400;500;600;700;800;900&display=swap"
+                  rel="stylesheet"
+                  />
 
-                                <title>WiseCare</title>
-                                <style>
-                                  body {
-                                    font-family: "work sans", sans-serif;
-                                    margin: 0;
-                                  }
-                                </style>
-                              </head>
-                              <body>
-                                <div style="text-align: center; margin-top: 24px">
-                                  <div>
-                                    <img src="https://zksgxfqfmtiitjypxaoi.supabase.co/storage/v1/object/public/uploads/user-f03b5240-2e87-4d75-abe7-4e1cb63a1bb8/1759159590006-wisecarelogo.png" alt="" />
-                                    <h6 style="margin-top: 34px; font-weight: 700; font-size: 16px">
-                                      Welcome to WiseCare!
-                                    </h6>
-                                    <p style="font-size: 16px; color: #000000; font-weight: 400">
-                                      Here’s your one-time verification code:
-                                    </p>
-                                    <p style="color: #7d42fb; font-size: 24px; font-weight: 900">
-                                      ${otp}
-                                    </p>
-                                        <p style="font-size: 16px; color: #000000; font-weight: 400; line-height: 40px;">
-                                      It’s valid for the next 10 minutes.
-                                    </p>
-                                    </p>
-                                        <p style="font-size: 16px; color: #000000; font-weight: 400; line-height: 40px;">
-                                      Enter it in the app to complete your sign-up.
-                                    </p>
-                                    </p>
-                                        <p style="font-size: 16px; color: #000000; font-weight: 400; line-height: 40px;">
-                                      Caring for your loved ones starts here. 💙
-                                    </p>
+                  <title>WiseCare</title>
+                  <style>
+                  body {
+                      font-family: "work sans", sans-serif;
+                      margin: 0;
+                  }
+                  </style>
+              </head>
+              <body>
+                  <div style="text-align: center; margin-top: 24px">
+                  <div>
+                      <img src="https://zksgxfqfmtiitjypxaoi.supabase.co/storage/v1/object/public/uploads/user-f03b5240-2e87-4d75-abe7-4e1cb63a1bb8/1759159590006-wisecarelogo.png" alt="" />
+                      <h6 style="margin-top: 34px; font-weight: 700; font-size: 16px">
+                      Welcome to WiseCare!
+                      </h6>
+                      <p style="font-size: 16px; color: #000000; font-weight: 400">
+                      Here's your one-time verification code:
+                      </p>
+                      <p style="color: #7d42fb; font-size: 24px; font-weight: 900">
+                      ${otp}
+                      </p>
+                      <p>You can also use this link to reset your password: <a href="${verifyUrl}">Reset Password</a></p>
 
-                                    <div style="background-color: #000000; padding: 49px 38px; margin-top: 91px; text-align: center; color: white; font-size: 13px; height: 270px; display: flex;">
-                                        <div style="width: 650px; margin: auto;">
+                      <p style="font-size: 16px; color: #000000; font-weight: 400; line-height: 40px;">
+                      It's valid for the next 5 minutes. 
+                      </p>
+                      </p>
+                          <p style="font-size: 16px; color: #000000; font-weight: 400; line-height: 40px;">
+                      Enter it in the app to complete your sign-up.
+                      </p>
+                      </p>
+                          <p style="font-size: 16px; color: #000000; font-weight: 400; line-height: 40px;">
+                      Caring for your loved ones starts here. 💙 
+                      </p>
 
-                                        <p>Care for your loved ones, from anywhere in the world.</p>
-                                        <p >
-                                            <a href="http://" target="_blank" rel="noopener noreferrer" style="text-decoration: none; color: white;">🌍Visit Website</a>      |
-                                            <a href="http://" target="_blank" rel="noopener noreferrer" style="text-decoration: none; color: white;">✉️ Get Support</a>  </p>
-                                            <p style="margin-top: 15px; margin-bottom: 15px;">You’re receiving this email because you have a WiseCare account or were added as a beneficiary.If you’d prefer not to receive these notifications, you can [unsubscribe here].</p>
-                                            <p>Registered in England & Wales | Company No. 16613659</p>
-                                            <div style="display: flex; gap: 40px; justify-content: center; margin-top: 22px;"><a href="http://" target="_blank" rel="noopener noreferrer"> <img src="https://zksgxfqfmtiitjypxaoi.supabase.co/storage/v1/object/public/uploads/user-f03b5240-2e87-4d75-abe7-4e1cb63a1bb8/1759160285952-001-facebook.png" alt=""></a>
-                                              <a href="http://" target="_blank" rel="noopener noreferrer"><img src="https://zksgxfqfmtiitjypxaoi.supabase.co/storage/v1/object/public/uploads/user-f03b5240-2e87-4d75-abe7-4e1cb63a1bb8/1759160243681-003-twitter.png" alt=""></a>
-                                                <a href="http://" target="_blank" rel="noopener noreferrer"><img src="https://zksgxfqfmtiitjypxaoi.supabase.co/storage/v1/object/public/uploads/user-f03b5240-2e87-4d75-abe7-4e1cb63a1bb8/1759160188984-Instagram.png" alt=""></a>
+                      <div style="background-color: #000000; padding: 49px 38px; margin-top: 91px; text-align: center; color: white; font-size: 13px; height: 270px; display: flex;">
+                          <div style="width: 650px; margin: auto;">
 
-                                            </div>
-                                        </div>
-                                        </div>
-                                  </div>
-                                </div>
-                              </body>
-                            </html>
-                            `
+                          <p>Care for your loved ones, from anywhere in the world.</p>
+                          <p >
+                              <a href="http://" target="_blank" rel="noopener noreferrer" style="text-decoration: none; color: white;">🌍Visit Website</a>      |   
+                              <a href="http://" target="_blank" rel="noopener noreferrer" style="text-decoration: none; color: white;">✉️ Get Support</a>  </p>
+                              <p style="margin-top: 15px; margin-bottom: 15px;">You're receiving this email because you have a WiseCare account or were added as a beneficiary.If you'd prefer not to receive these notifications, you can [unsubscribe here].</p>
+                              <p>Registered in England & Wales | Company No. 16613659</p>
+                              <div style="display: flex; gap: 40px; justify-content: center; align-items: center; margin-top: 22px;">
+                                <a href="http://" target="_blank" rel="noopener noreferrer" style="display: flex; align-items: center; justify-content: center;">
+                                  <img src="https://zksgxfqfmtiitjypxaoi.supabase.co/storage/v1/object/public/uploads/user-f03b5240-2e87-4d75-abe7-4e1cb63a1bb8/1759160285952-001-facebook.png" alt="" style="width: 24px; height: 24px; object-fit: contain;">
+                                </a>
+                                <a href="http://" target="_blank" rel="noopener noreferrer" style="display: flex; align-items: center; justify-content: center;">
+                                  <img src="https://zksgxfqfmtiitjypxaoi.supabase.co/storage/v1/object/public/uploads/user-f03b5240-2e87-4d75-abe7-4e1cb63a1bb8/1759160243681-003-twitter.png" alt="" style="width: 24px; height: 24px; object-fit: contain;">
+                                </a>
+                                <a href="http://" target="_blank" rel="noopener noreferrer" style="display: flex; align-items: center; justify-content: center;">
+                                  <img src="https://zksgxfqfmtiitjypxaoi.supabase.co/storage/v1/object/public/uploads/user-f03b5240-2e87-4d75-abe7-4e1cb63a1bb8/1759160188984-Instagram.png" alt="" style="width: 24px; height: 24px; object-fit: contain;">
+                                </a>
+                              </div>
+                          </div>
+                          </div>
+                  </div>
+                  </div>
+              </body>
+          </html>`;
 
     try {
       await sendMail({

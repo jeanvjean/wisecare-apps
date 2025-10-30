@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useAuthStore } from '../store/auth'
 import { supabase } from '../lib/supabase'
 import { useQuery } from '@tanstack/react-query'
@@ -8,16 +8,72 @@ import { useQuery } from '@tanstack/react-query'
 function PlanSelection() {
   const { user } = useAuthStore()
   const [loading, setLoading] = useState<string | null>(null)
+  const [currency, setCurrency] = useState<string>('USD')
+  
   // Support coming back to a page after checkout
   const params = new URLSearchParams(window.location.search)
   const redirect = params.get('redirect') || '/dashboard'
+  const quantityParam = params.get('quantity')
+
+  // Map country codes to currencies
+  const COUNTRY_TO_CURRENCY: { [key: string]: string } = {
+    GB: 'GBP',
+    US: 'USD',
+    CA: 'CAD',
+    NG: 'NGN',
+  }
+
+  // Detect user's country and determine currency on component mount
+  useEffect(() => {
+    const detectCurrency = async () => {
+      try {
+        // Using ipapi.co for free geo-location detection
+        const response = await fetch('https://ipapi.co/json/')
+        if (response.ok) {
+          const data = await response.json()
+          const detectedCountry = data.country_code || 'US'
+          const detectedCurrency = COUNTRY_TO_CURRENCY[detectedCountry] || 'USD'
+          console.log('Detected country:', detectedCountry)
+          console.log('Detected currency:', detectedCurrency)
+          setCurrency(detectedCurrency)
+        }
+      } catch (error) {
+        console.error('Error detecting country:', error)
+        // Default to USD if detection fails
+        setCurrency('USD')
+      }
+    }
+    
+    detectCurrency()
+  }, [])
+
+  // Fetch dependents count to use as quantity
+  const { data: dependentsCount = 0 } = useQuery({
+    queryKey: ['dependents-count', user?.id],
+    queryFn: async () => {
+      if (!user) return 0
+      const { count, error } = await supabase
+        .from('dependents')
+        .select('*', { count: 'exact', head: true })
+        .eq('user_id', user.id)
+      if (error) {
+        console.error('Error fetching dependents count:', error)
+        return 0
+      }
+      return count || 0
+    },
+    enabled: !!user,
+    staleTime: 60 * 1000
+  })
 
   const { data: plans = [], isLoading: plansLoading, error: plansError } = useQuery({
-    queryKey: ['plans'],
+    queryKey: ['plans', dependentsCount, quantityParam],
     queryFn: async () => {
       try {
+        // Use quantity from URL param if present, otherwise use dependents count, default to 1
+        const quantity = quantityParam ? parseInt(quantityParam) : Math.max(1, dependentsCount)
         // Try Supabase Edge Function first
-        const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/get-plans`, {
+        const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/get-plans?quantity=${quantity}`, {
           method: 'GET',
           headers: {
             'Content-Type': 'application/json',
@@ -87,7 +143,8 @@ function PlanSelection() {
       }
     },
     retry: 1,
-    staleTime: 5 * 60 * 1000 // 5 minutes
+    staleTime: 5 * 60 * 1000, // 5 minutes
+    enabled: !!user // Only fetch when user is available
   })
 
   // Fetch current subscription to show the user's active plan and mark it in the list
@@ -147,7 +204,8 @@ function PlanSelection() {
           customerId: user.id,
           customerEmail: user.email,
           firstName: profile.first_name,
-          lastName: profile.last_name
+          lastName: profile.last_name,
+          quantity: Math.max(1, dependentsCount)
         })
       })
 
@@ -273,7 +331,7 @@ function PlanSelection() {
                   )}
                 </h3>
                 <div className="text-3xl font-bold text-blue-600 mb-4">
-                  ${plan.price}
+                  {new Intl.NumberFormat(navigator.language, { style: 'currency', currency: plan.currency }).format(plan.computed_total || plan.price)}
                   <span className="text-lg font-normal text-gray-600">/{plan.period_unit.toLowerCase()}</span>
                 </div>
                 <div className="text-gray-600 mb-6">

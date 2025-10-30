@@ -25,7 +25,7 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const { itemPriceId, itemId, customerId, customerEmail, firstName, lastName, redirectUrl } = await req.json()
+    const { itemPriceId, itemId, customerId, customerEmail, firstName, lastName, redirectUrl, quantity, quantityDecimal } = await req.json()
 
     // Determine the correct Product Catalog 2.0 item_price_id
     let priceId = itemPriceId || null
@@ -140,10 +140,24 @@ Deno.serve(async (req) => {
     console.log('Creating hosted page for:', { itemPriceId: priceId, customerId, customerEmail })
 
     // Create hosted page for Product Catalog 2.0 subscription checkout
+    // Resolve checkout quantity (Chargebee supports quantity and quantity_in_decimal in PC 2.0)
+    let useDecimalQty = false
+    let qtyString = '1'
+    if (typeof quantityDecimal === 'string' && quantityDecimal.trim() !== '') {
+      useDecimalQty = true
+      qtyString = quantityDecimal.trim()
+    } else if (typeof quantity === 'number' && Number.isFinite(quantity) && quantity > 0) {
+      qtyString = String(Math.floor(quantity))
+    }
+
     // Build params explicitly to avoid sending undefined values
     const params = new URLSearchParams()
     params.set('subscription_items[item_price_id][0]', priceId)
-    params.set('subscription_items[quantity][0]', '1')
+    if (useDecimalQty) {
+      params.set('subscription_items[quantity_in_decimal][0]', qtyString)
+    } else {
+      params.set('subscription_items[quantity][0]', qtyString)
+    }
     // Map Chargebee customer to Supabase user id so webhook can map back reliably
     if (customerId) params.set('customer[id]', customerId)
     if (customerEmail) params.set('customer[email]', customerEmail)
@@ -204,7 +218,7 @@ Deno.serve(async (req) => {
       // Build a debug payload with the exact params we sent (redact customer email slightly)
       const debugParams = {
         item_price_id: priceId,
-        quantity: '1',
+        ...(useDecimalQty ? { quantity_in_decimal: qtyString } : { quantity: qtyString }),
         customer_email_redacted: customerEmail ? `${customerEmail.slice(0,3)}***@***` : undefined,
         customer_first_name_present: !!firstName,
         customer_last_name_present: !!lastName,

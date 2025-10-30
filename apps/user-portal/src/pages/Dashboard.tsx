@@ -186,6 +186,9 @@ function Dashboard() {
             <div>
               <h1 className="text-3xl font-bold text-gray-900">HealthGuard Dashboard</h1>
               <p className="text-sm text-gray-600">Welcome back, {userProfile?.first_name}!</p>
+              {user?.user_metadata?.unique_id && (
+                <p className="text-xs text-gray-500 mt-1">User ID: {user.user_metadata.unique_id}</p>
+              )}
             </div>
             <div className="flex space-x-4">
               <Link

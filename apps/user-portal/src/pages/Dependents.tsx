@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { useAuthStore } from '../store/auth'
 import { supabase } from '../lib/supabase'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 
 const dependentSchema = z.object({
   first_name: z.string().optional(),
@@ -529,6 +530,13 @@ const { data: cbCurrent } = useQuery({
                             </button>
                           </>
                         )}
+
+                        <Link
+                          to={`/dependents/${dependent.id}`}
+                          className="text-blue-600 hover:text-blue-800 text-sm"
+                        >
+                          View Details
+                        </Link>
 
                         <button
                           onClick={() => handleDeleteDependent(dependent)}

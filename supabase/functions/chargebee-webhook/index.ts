@@ -143,16 +143,22 @@ async function handleSubscriptionActivated(event: ChargebeeWebhookEvent) {
     console.error('Exception while linking dependents:', e)
   }
 
-  // Mark plan as selected in user metadata
+  // Mark plan as selected in user metadata and set active/ever_had flags
   try {
+    // Also update has_ever_had_subscription only if not already true
+    const { data: currentUser, error: getUserErr } = await supabase.auth.admin.getUserById(resolvedUserId)
+    const existingMeta = currentUser?.user_metadata || {}
     await supabase.auth.admin.updateUserById(resolvedUserId, {
       user_metadata: {
+        ...existingMeta,
         plan_selected: true,
         plan_id: subscription.plan_id,
-        subscription_id: subscription.id
+        subscription_id: subscription.id,
+        has_active_subscription: true,
+        has_ever_had_subscription: existingMeta.has_ever_had_subscription ? true : true
       }
     })
-    console.log('Marked plan as selected for user:', resolvedUserId)
+    console.log('Marked plan as selected and flagged active subscription for user:', resolvedUserId)
   } catch (e) {
     console.error('Exception while updating user metadata:', e)
   }

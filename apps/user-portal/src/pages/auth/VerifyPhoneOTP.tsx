@@ -14,7 +14,7 @@ const verifyPhoneSchema = z.object({
 type VerifyPhoneForm = z.infer<typeof verifyPhoneSchema>
 
 function VerifyPhoneOTP() {
-  const { verifyPhoneOTP, sendPhoneOTP, loading } = useAuthStore()
+  const { verifyPhoneOTP, sendPhoneOTP, loading, user } = useAuthStore()
   const [error, setError] = useState<string | null>(null)
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -36,6 +36,25 @@ function VerifyPhoneOTP() {
     }
   }, [phoneParam])
 
+  // If phone is already verified, do not show this page — redirect appropriately
+  useEffect(() => {
+    const checkProfile = async () => {
+      if (!user) return
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('onboarding_completed, is_phone_number_verified, phone_number_verified')
+        .eq('id', user.id)
+        .single()
+      if (!error && data) {
+        const isVerified = !!(data.is_phone_number_verified || data.phone_number_verified)
+        if (isVerified) {
+          navigate(data.onboarding_completed ? '/dashboard' : '/onboarding', { replace: true })
+        }
+      }
+    }
+    checkProfile()
+  }, [user, navigate])
+
 
   const onSubmit = async (data: VerifyPhoneForm) => {
     try {
@@ -46,6 +65,7 @@ function VerifyPhoneOTP() {
       const { data: { user: latestUser } } = await supabase.auth.getUser()
       const meta = latestUser?.user_metadata || {}
 
+      // Check user metadata for onboarding status
       if (meta.onboarding_completed) {
         navigate('/dashboard')
       } else {
@@ -111,7 +131,16 @@ function VerifyPhoneOTP() {
             </button>
             <button
               type="button"
-              onClick={() => navigate('/onboarding')}
+              onClick={async () => {
+                // Fetch latest user to decide where to route next
+                const { data: { user: latestUser } } = await supabase.auth.getUser()
+                const meta = latestUser?.user_metadata || {}
+                if (meta.onboarding_completed) {
+                  navigate('/dashboard')
+                } else {
+                  navigate('/onboarding')
+                }
+              }}
               className="w-full flex justify-center py-2 px-4 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
             >
               Skip for Now
